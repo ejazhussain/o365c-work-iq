@@ -15,11 +15,7 @@ This spec was originally scoped as a two-step plan — a token pass-through Func
 
 - **Protocol choice.** The [Work IQ API overview](https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/work-iq/api-overview) gives an explicit protocol-selection guide: use **REST** when *"you're building an app or service that calls Work IQ programmatically"* / *"my web app sends a question to Work IQ and renders the reply"* — this is our exact scenario. A2A is for agent-to-agent delegation; MCP is for LLM-based tool use.
 - **OBO is documented and recommended**, not an unverified pattern. The [Work IQ A2A quickstart](https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/work-iq/a2a/quickstart) has an explicit callout: *"If your application is a server-side service that calls Work IQ on behalf of an end user (for example, a web agent that signs the user in and then forwards their identity to Work IQ), use a confidential-client registration with a client secret or certificate. Exchange the user's token by using the On-Behalf-Of (OBO) flow. The Work IQ API surface and the WorkIQAgent.Ask delegated permission are the same in both flows."* This describes our SPFx → Function → WorkIQ scenario directly, and applies equally to the REST API (same permission, same API surface).
-- **SharePoint scoping has a real API parameter.** The [chat endpoint reference](https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/work-iq/rest/copilotconversation-chat) documents `contextualResources.files`: a collection of OneDrive/SharePoint file URIs used as explicit grounding context for the chat message, e.g.:
-  ```json
-  "contextualResources": { "files": [ { "uri": "https://contoso.sharepoint.com/sites/Engineering/Shared%20Documents/Specs/Business-Model.docx" } ] }
-  ```
-  There's also `contextualResources.webContext.isWebEnabled` to toggle off web-search grounding (not used here, but noted for completeness).
+- **SharePoint scoping has a real API parameter — but only at file level, not site level.** The [chat endpoint reference](https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/work-iq/rest/copilotconversation-chat) documents `contextualResources.files`, and the [`copilotContextualResources` schema](https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/work-iq/rest/resources/copilotcontextualresources) confirms it has exactly two properties: `files` (a collection of specific OneDrive/SharePoint **file** URIs) and `webContext` (a web-search toggle). There's no site- or folder-level scoping parameter anywhere in the schema. Since the actual requirement is scoping to a whole SharePoint **site** (given only a site URL, not a specific file), `contextualResources.files` doesn't apply here — the site URL is instead folded into the chat message text, relying on Work IQ's own permission-trimmed enterprise search grounding to find relevant content under that site. This is phrasing-based, not a hard API-level filter, but it's the only mechanism available for site-level (rather than file-level) scoping.
 - **Endpoint versioning confirmed correct.** `/rest/conversations` (no `/beta`) is the production, supported endpoint; `/rest/beta/conversations` exists but Microsoft states beta APIs aren't supported in production. `rest-console` already uses the correct GA path.
 - **Application-only auth isn't supported** — Work IQ requires delegated (user-context) auth in every flow, which OBO preserves.
 
@@ -29,7 +25,7 @@ A minimal .NET Azure Function, structurally similar to `rest-console`, that:
 
 - Accepts an HTTP request carrying a delegated bearer token scoped to the Function's own exposed API (simulating what an SPFx caller would present).
 - Performs an on-behalf-of (OBO) token exchange for the WorkIQ `WorkIQAgent.Ask` scope.
-- Calls the WorkIQ REST API to create a conversation and ask a question grounded on a caller-supplied SharePoint file URL, via `contextualResources.files`.
+- Calls the WorkIQ REST API to create a conversation and ask a question scoped to a caller-supplied SharePoint **site** URL, by folding the site URL into the chat message text (enterprise search grounding, not a file-level API parameter).
 - Returns WorkIQ's raw response.
 - Is testable locally via `func start` + Postman (using Postman's OAuth 2.0 helper to simulate the SPFx sign-in).
 
@@ -38,7 +34,8 @@ A minimal .NET Azure Function, structurally similar to `rest-console`, that:
 - No real SPFx project. Postman's OAuth 2.0 (Authorization Code + PKCE) helper simulates the SPFx caller acquiring a token for the Function's exposed API scope.
 - No separate SPFx-client vs Function-API app registrations. One Entra app registration plays both roles for sample simplicity (exposes the API the caller gets a token for, and holds the client secret used to perform OBO). Splitting this into two registrations later is a documented follow-up that doesn't require Function code changes.
 - No production deployment concerns (secrets management via Key Vault, scaling, auth level hardening) — this is a local test harness.
-- No whole-site scoping — `contextualResources.files` grounds on specific file URIs, not an entire site. Multiple files can be passed; there's no "restrict to this site" filter in the API.
+- No `contextualResources.files`-based grounding — that parameter only accepts specific file URIs, not a site, so it doesn't fit "query a specific project site." Site scoping here is phrasing-based (site URL folded into the message text), not a hard API-level filter.
+- No Microsoft Graph search/pre-resolution step to find specific files under the site — that would give more precise grounding but needs an additional delegated scope (e.g. `Sites.Read.All`) and a second OBO exchange, which is a bigger step than this "simple query" sample scopes to. Noted as a possible follow-up.
 - Azure CLI isn't available in this environment, so the Entra app registration is created manually via the Entra admin center — exact steps go in the implementation plan.
 
 ## Architecture
@@ -51,7 +48,7 @@ Azure Function (isolated worker, .NET 10)
   -- Bearer <WorkIQAgent.Ask-scoped token> -->
 WorkIQ REST API (workiq.svc.cloud.microsoft)
   POST /rest/conversations
-  POST /rest/conversations/{id}/chat   (with contextualResources.files = caller-supplied SharePoint file URL(s))
+  POST /rest/conversations/{id}/chat   (message text incorporates the caller-supplied SharePoint site URL)
 ```
 
 ## Entra app registration
@@ -87,7 +84,7 @@ samples/
 - **Auth level:** `Anonymous` (local test harness; the real gate is "you must present a valid token for the Function's exposed scope" — Entra/OBO enforce that, not the Function's own auth level).
 - **Request:**
   - Header: `Authorization: Bearer <token>` — required, audience must be the Function's own API (`api://<APP_ID>`). Missing/malformed → `401`, no downstream calls made.
-  - Body (JSON): `{ "fileUrls": ["https://contoso.sharepoint.com/sites/.../file.docx"], "question": "optional override text" }`. `fileUrls` required, at least one entry → `400` if missing/empty. `question` optional, defaults to a generic placeholder like `"Summarize this document."`.
+  - Body (JSON): `{ "siteUrl": "https://contoso.sharepoint.com/sites/ProjectX", "question": "optional override text" }`. `siteUrl` required → `400` if missing/empty. `question` optional, defaults to a generic placeholder like `"What are the recent updates on this site?"`.
 - **Logic:**
   1. Extract the bearer token from the `Authorization` header.
   2. Build a `ConfidentialClientApplication` (ClientId/TenantId/ClientSecret from configuration) and call `AcquireTokenOnBehalfOf(["api://workiq.svc.cloud.microsoft/WorkIQAgent.Ask"], new UserAssertion(inboundToken))`.
@@ -95,12 +92,11 @@ samples/
   3. `HttpClient` with `BaseAddress = https://workiq.svc.cloud.microsoft`, bearer = the OBO-acquired WorkIQ token.
   4. `POST /rest/conversations` with `{}` → parse `id`.
      - Non-success → relay WorkIQ's status code and body as-is, stop.
-  5. `POST /rest/conversations/{id}/chat` with:
+  5. `POST /rest/conversations/{id}/chat` with the site URL folded into the message text, e.g.:
      ```json
      {
-       "message": { "text": "<question>" },
-       "locationHint": { "timeZone": "<IANA tz, same helper as rest-console>" },
-       "contextualResources": { "files": [ { "uri": "<fileUrl>" }, ... ] }
+       "message": { "text": "Using the SharePoint site <siteUrl> as the source, <question>" },
+       "locationHint": { "timeZone": "<IANA tz, same helper as rest-console>" }
      }
      ```
      - Non-success → relay WorkIQ's status code and body as-is.
@@ -109,7 +105,7 @@ samples/
 ## Error handling
 
 - Missing/malformed `Authorization` header → `401`, no outbound calls.
-- Missing/empty `fileUrls` → `400`.
+- Missing/empty `siteUrl` → `400`.
 - OBO exchange failure → relay the MSAL error code/message with an appropriate status (`401` for consent/auth errors), logged.
 - Any non-success HTTP response from WorkIQ (either call) → relayed to the caller with WorkIQ's original status code and body. No retries.
 - Network-level exceptions (WorkIQ unreachable, DNS, etc.) → `502` with the exception message, logged.
@@ -128,11 +124,12 @@ samples/
    - "Get New Access Token" → sign in interactively → Postman holds a token audienced to the Function's own API, simulating the SPFx caller.
 4. `POST http://localhost:7071/api/ask` with that token and body:
    ```json
-   { "fileUrls": ["https://contoso.sharepoint.com/sites/YourSite/Shared Documents/YourFile.docx"], "question": "Summarize this document" }
+   { "siteUrl": "https://contoso.sharepoint.com/sites/ProjectX", "question": "What are the recent updates on this site?" }
    ```
-5. Expect WorkIQ's chat response JSON (200), grounded on that file, or a relayed WorkIQ/OBO error.
+5. Expect WorkIQ's chat response JSON (200), grounded (best-effort, via enterprise search) on that site, or a relayed WorkIQ/OBO error.
 
 ## Follow-up (not built here)
 
 - Splitting the single "does both roles" app registration into a proper SPFx-client app + Function-API app, once an actual SPFx web part exists.
 - Production hardening: certificate-based confidential client instead of a secret, Key Vault for secret storage, function-level auth key or Entra-protected route instead of `Anonymous`.
+- Precise site-level grounding via a Microsoft Graph search pre-step (needs an additional delegated scope and OBO exchange) that resolves specific file URIs under the site, then passes those into `contextualResources.files` for harder grounding than phrasing alone.
