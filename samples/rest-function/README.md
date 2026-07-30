@@ -228,6 +228,51 @@ Content-Type: application/json
 }
 ```
 
+## Points to watch out for
+
+Real gotchas hit while setting this up the first time — worth reading before
+you start, not just when something breaks:
+
+1. **Postman's "Client Authentication" default breaks the token request.**
+   Postman defaults to **Send as Basic Auth header**. Microsoft's
+   `/oauth2/v2.0/token` endpoint doesn't accept that for this flow — it
+   always expects `client_id` as a body parameter. Left on the default, the
+   token request fails with `AADSTS900144: The request body must contain
+   the following parameter: 'client_id'`, even though the Client ID field is
+   filled in correctly. Change it to **Send client credentials in body**
+   (see step under "Testing with Postman" above), and leave **Client
+   Secret** blank — this leg is a public client (PKCE), not a confidential
+   one.
+2. **Tenant enablement (step 2) and app registration (step 3) are two
+   separate things — both are required, and the error if you skip step 2
+   looks like an app-registration problem.** Without step 2, "Work IQ"
+   simply won't appear when searching **API permissions → APIs my
+   organization uses**, which reads like something's wrong with your app
+   rather than a missing tenant-wide prerequisite.
+3. **A brand-new app registration's consent grant can take a while to
+   settle on Work IQ Gateway's side — expect transient failures on the
+   first few attempts.** If your app registration and Work IQ tenant
+   enablement were both done recently (same day), the OBO-derived token can
+   look completely correct when decoded (right `aud`, `scp`, `tid`) and
+   Work IQ can still reject it with `400 AuthenticationError: "Error
+   authenticating with resource"`. This isn't a configuration mistake — it
+   resolved on its own after waiting roughly 30–60 minutes and retrying with
+   a fresh token. Before assuming your setup is wrong, rule out (in this
+   order, cheapest first): the Postman Client Authentication setting above,
+   billing/licensing coverage (Microsoft 365 admin center → **Copilot** →
+   **Cost Management** → **Configuration**, confirm an active policy
+   includes **Work IQ API** and covers your account), and the Work IQ
+   service principal actually existing in your tenant (**Entra admin
+   center** → **Enterprise applications** → search `Work IQ` or the app ID
+   `fdcc1f02-fc51-4226-8753-f668596af7f7`). If all three check out and it
+   still fails, it's very likely just propagation delay — wait and retry
+   before escalating further.
+4. **If your organization uses a Conditional Access App Control proxy
+   (Microsoft Defender for Cloud Apps / a `*.access.mcas.ms` redirect during
+   sign-in), try Postman's "Authorize using browser" option** instead of
+   its embedded webview if you hit unexplained auth issues. Embedded
+   webviews don't always fully support such proxies' session handling.
+
 ## Troubleshooting
 
 | Symptom | Cause |
@@ -239,3 +284,4 @@ Content-Type: application/json
 | `401` with a `claims` value and a `WWW-Authenticate: Bearer error="insufficient_claims"...` header | The downstream call requires a Conditional Access step-up (e.g. MFA). A real SPFx caller would parse the header and re-acquire its token with that claims challenge; for manual testing this usually means the signed-in account needs to complete the required step-up once, interactively. |
 | `401` with a different `AADSTS...` code | Check the code against [Entra ID error codes](https://learn.microsoft.com/en-us/entra/identity-platform/reference-error-codes) — often a token audience/tenant mismatch. |
 | Relayed `403` from Work IQ | The signed-in user isn't on a usage-based billing plan for Work IQ, or hasn't had their Copilot license propagate yet (15–30 min). |
+| `400 AuthenticationError: "Error authenticating with resource"` from Work IQ, even though the decoded token's `aud`/`scp`/`tid` all look correct | See "Points to watch out for" #3 above — usually propagation delay for a newly-created app registration's consent grant. Rule out billing and tenant-enablement first, then wait and retry. |
