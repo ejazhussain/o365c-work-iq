@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="WorkIQ.Rest.FunctionSample.csproj" />
+  <Project Path="../rest-function-tests/WorkIQ.Rest.FunctionSample.Tests.csproj" />
+</Solution>
