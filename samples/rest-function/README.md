@@ -197,8 +197,23 @@ Configure the request's **Authorization** tab as **OAuth 2.0**:
 | Auth URL | `https://login.microsoftonline.com/<TENANT_ID>/oauth2/v2.0/authorize` |
 | Access Token URL | `https://login.microsoftonline.com/<TENANT_ID>/oauth2/v2.0/token` |
 | Client ID | `<APP_ID>` |
+| Client Secret | *(leave blank)* |
 | Scope | `api://<APP_ID>/access_as_user offline_access openid profile` |
 | Callback URL | `http://localhost` |
+| Client Authentication | **Send client credentials in body** |
+
+> **Client Authentication must be "Send client credentials in body", not
+> "Send as Basic Auth header"** (Postman's default). With Basic Auth header,
+> Postman moves `client_id` out of the token request body and into an
+> `Authorization: Basic ...` header — but Microsoft's `/oauth2/v2.0/token`
+> endpoint doesn't support that for this flow and always expects `client_id`
+> as a body parameter, regardless. Leaving the default selected fails the
+> token exchange with `AADSTS900144: The request body must contain the
+> following parameter: 'client_id'`, even though the client ID field is
+> filled in correctly. Client Secret is intentionally blank here — this
+> request plays the *public client* role (Authorization Code + PKCE); the
+> secret in `local.settings.json` is only for the Function's own
+> confidential-client OBO exchange, a separate step.
 
 Click **Get New Access Token**, sign in, then:
 
