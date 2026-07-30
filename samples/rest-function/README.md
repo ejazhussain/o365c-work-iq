@@ -18,20 +18,97 @@ npm install -g azure-functions-core-tools@4 --unsafe-perm true
 
 ### 2. Register the Entra app
 
-In the [Microsoft Entra admin center](https://entra.microsoft.com):
+This one app registration plays two roles for this sample: it's both "the API
+a caller gets a token for" (simulating what an SPFx app registration would
+expose) and "the confidential client doing the OBO exchange." A production
+setup would typically split these into two registrations once a real SPFx
+web part exists — see the design spec's Follow-up section.
 
-1. **App registrations** → **New registration**. Single-tenant. Copy the
-   **Application (client) ID** (`APP_ID`) and **Directory (tenant) ID**
-   (`TENANT_ID`).
-2. **Expose an API** → accept the default `api://<APP_ID>` → **Add a scope**
-   named `access_as_user`, consentable by admins and users, enabled.
-3. **Authentication** → add a **Mobile and desktop applications** platform
-   with redirect URIs `https://login.microsoftonline.com/common/oauth2/nativeclient`
-   and `http://localhost`. Set **Allow public client flows** to **Yes**.
-4. **API permissions** → add the delegated **WorkIQAgent.Ask** permission
-   from **Work IQ** → **Grant admin consent**.
-5. **Certificates & secrets** → **New client secret** → copy the value
-   immediately (`CLIENT_SECRET`).
+**Suggested name:** `am-workiq-restapi-dev` — ties it to this specific
+REST/Function integration (useful once other Work IQ app registrations
+exist, e.g. for `rest-console` or a future SPFx one) and flags it as
+non-production. `am-workiq-function-dev` is a fine alternative if you'd
+rather name it after the Azure resource than the protocol. It's just a
+display name in Entra — renaming it later doesn't break anything.
+
+By the end of this section you'll have three values to carry into step 3:
+`APP_ID`, `TENANT_ID`, `CLIENT_SECRET`.
+
+Go to the [Microsoft Entra admin center](https://entra.microsoft.com) and
+sign in with an account that can create app registrations and grant admin
+consent in your tenant (you'll need admin rights for step 4).
+
+#### 2.1 Create the registration
+
+1. In the left-hand navigation, go to **Identity** → **Applications** →
+   **App registrations** (or use the top search bar and type "App
+   registrations").
+2. Select **+ New registration**.
+3. **Name:** `am-workiq-restapi-dev` (or your chosen name).
+4. **Supported account types:** select **Accounts in this organizational
+   directory only (Single tenant)**.
+5. **Redirect URI:** leave blank — it's configured in step 2.3
+   (Authentication) instead.
+6. Select **Register**.
+7. You land on the app's **Overview** page. Copy these two values now (you'll
+   need them repeatedly later):
+   - **Application (client) ID** → this is `APP_ID`.
+   - **Directory (tenant) ID** → this is `TENANT_ID`.
+
+#### 2.2 Expose an API
+
+This defines the scope that Postman (standing in for SPFx) will request a
+token for.
+
+1. In the left-hand navigation, select **Manage** → **Expose an API**.
+2. Next to **Application ID URI**, select **Add**, accept the default
+   `api://<APP_ID>`, and select **Save**.
+3. Select **+ Add a scope**. Fill in:
+   - **Scope name:** `access_as_user`
+   - **Who can consent?:** **Admins and users**
+   - **Admin consent display name:** `Access am-workiq-restapi-dev as the signed-in user`
+   - **Admin consent description:** `Allows the app to call the WorkIQ Function sample on behalf of the signed-in user.`
+   - **User consent display name / description:** can match the admin
+     consent text above.
+   - **State:** **Enabled**
+4. Select **Add scope**.
+
+#### 2.3 Authentication (lets Postman sign in interactively)
+
+1. In the left-hand navigation, select **Manage** → **Authentication**.
+2. Select **+ Add a platform** → **Mobile and desktop applications**.
+3. Check the box for the suggested redirect URI:
+   `https://login.microsoftonline.com/common/oauth2/nativeclient`.
+4. Under **Custom redirect URIs**, add `http://localhost` on its own row.
+5. Select **Configure**.
+6. Scroll down to **Advanced settings** and set **Allow public client
+   flows** to **Yes**.
+7. Select **Save** at the top of the page.
+
+#### 2.4 API permissions (grants access to Work IQ)
+
+1. In the left-hand navigation, select **Manage** → **API permissions**.
+2. Select **+ Add a permission** → the **APIs my organization uses** tab.
+3. Search for `Work IQ` and select it.
+4. Select **Delegated permissions**, check **WorkIQAgent.Ask**, then select
+   **Add permissions**.
+5. Back on the **API permissions** page, select **Grant admin consent for
+   <your tenant name>**, then confirm **Yes** in the dialog.
+6. Confirm the **Status** column next to `WorkIQAgent.Ask` shows a green
+   checkmark — "Granted for `<tenant>`".
+
+#### 2.5 Certificates & secrets (the confidential client's credential)
+
+1. In the left-hand navigation, select **Manage** → **Certificates &
+   secrets** → the **Client secrets** tab.
+2. Select **+ New client secret**.
+3. **Description:** e.g. `local-dev`.
+4. **Expires:** pick whatever your tenant's policy allows (6 months is a
+   reasonable default for a dev/test secret).
+5. Select **Add**.
+6. Immediately copy the value in the **Value** column (not the **Secret
+   ID** column) — this is `CLIENT_SECRET`. It's only ever shown once; if you
+   navigate away before copying it, you'll need to create a new secret.
 
 ### 3. Configure `local.settings.json`
 
@@ -91,7 +168,7 @@ Content-Type: application/json
 | --- | --- |
 | `401` "Missing or malformed Authorization header" | No `Authorization: Bearer <token>` header sent. |
 | `400` "'siteUrl' is required" | Request body missing, not JSON, or missing `siteUrl`. |
-| `401` "Failed to obtain a Work IQ access token" with `errorCode: AADSTS65001` | Admin consent for `WorkIQAgent.Ask` wasn't granted — rerun step 4 above. |
+| `401` "Failed to obtain a Work IQ access token" with `errorCode: AADSTS65001` | Admin consent for `WorkIQAgent.Ask` wasn't granted — rerun step 2.4 above. |
 | `401` with a `claims` value and a `WWW-Authenticate: Bearer error="insufficient_claims"...` header | The downstream call requires a Conditional Access step-up (e.g. MFA). A real SPFx caller would parse the header and re-acquire its token with that claims challenge; for manual testing this usually means the signed-in account needs to complete the required step-up once, interactively. |
 | `401` with a different `AADSTS...` code | Check the code against [Entra ID error codes](https://learn.microsoft.com/en-us/entra/identity-platform/reference-error-codes) — often a token audience/tenant mismatch. |
 | Relayed `403` from Work IQ | The signed-in user isn't on a usage-based billing plan for Work IQ, or hasn't had their Copilot license propagate yet (15–30 min). |
