@@ -78,19 +78,28 @@ public sealed class AskSharePointFunction
         }
 
         WorkIqResult createResult;
-        try
+        if (string.IsNullOrWhiteSpace(askRequest.ConversationId))
         {
-            createResult = await _workIqClient.CreateConversationAsync(workIqAccessToken, cancellationToken);
-        }
-        catch (HttpRequestException ex)
-        {
-            _logger.LogError(ex, "Network error calling Work IQ create-conversation endpoint");
-            return new ObjectResult(new { error = ex.Message }) { StatusCode = (int)HttpStatusCode.BadGateway };
-        }
+            try
+            {
+                createResult = await _workIqClient.CreateConversationAsync(workIqAccessToken, cancellationToken);
+            }
+            catch (HttpRequestException ex)
+            {
+                _logger.LogError(ex, "Network error calling Work IQ create-conversation endpoint");
+                return new ObjectResult(new { error = ex.Message }) { StatusCode = (int)HttpStatusCode.BadGateway };
+            }
 
-        if (!createResult.IsSuccess)
+            if (!createResult.IsSuccess)
+            {
+                return RelayWorkIqResponse(createResult);
+            }
+        }
+        else
         {
-            return RelayWorkIqResponse(createResult);
+            // Continuing an existing conversation — the caller already has a conversationId from
+            // a prior /api/ask response, so there's no need to create a new one.
+            createResult = new WorkIqResult(true, (int)HttpStatusCode.OK, string.Empty, askRequest.ConversationId);
         }
 
         WorkIqResult chatResult;

@@ -31,4 +31,22 @@ public class AskRequestTests
 
         Assert.Equal("Custom question?", request.QuestionOrDefault);
     }
+
+    [Fact]
+    public void Deserializes_ConversationId_WhenPresent()
+    {
+        var request = JsonSerializer.Deserialize<AskRequest>(
+            """{"siteUrl":"https://contoso.sharepoint.com/sites/ProjectX","question":"What changed?","conversationId":"conv-123"}""");
+
+        Assert.Equal("conv-123", request!.ConversationId);
+    }
+
+    [Fact]
+    public void ConversationId_IsNull_WhenNotPresent()
+    {
+        var request = JsonSerializer.Deserialize<AskRequest>(
+            """{"siteUrl":"https://contoso.sharepoint.com/sites/ProjectX"}""");
+
+        Assert.Null(request!.ConversationId);
+    }
 }

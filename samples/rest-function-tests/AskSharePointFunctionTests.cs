@@ -26,11 +26,20 @@ public class AskSharePointFunctionTests
         public WorkIqResult CreateResult { get; set; } = new(true, 201, """{"id":"conv-123"}""", "conv-123");
         public WorkIqResult ChatResult { get; set; } = new(true, 200, """{"id":"conv-123","messages":[]}""");
 
-        public Task<WorkIqResult> CreateConversationAsync(string accessToken, CancellationToken cancellationToken = default) =>
-            Task.FromResult(CreateResult);
+        public int CreateConversationCallCount { get; private set; }
+        public string? LastChatConversationId { get; private set; }
 
-        public Task<WorkIqResult> ChatAsync(string accessToken, string conversationId, string siteUrl, string question, CancellationToken cancellationToken = default) =>
-            Task.FromResult(ChatResult);
+        public Task<WorkIqResult> CreateConversationAsync(string accessToken, CancellationToken cancellationToken = default)
+        {
+            CreateConversationCallCount++;
+            return Task.FromResult(CreateResult);
+        }
+
+        public Task<WorkIqResult> ChatAsync(string accessToken, string conversationId, string siteUrl, string question, CancellationToken cancellationToken = default)
+        {
+            LastChatConversationId = conversationId;
+            return Task.FromResult(ChatResult);
+        }
     }
 
     private static HttpRequest BuildRequest(string? bearerToken, string? jsonBody)
@@ -138,5 +147,39 @@ public class AskSharePointFunctionTests
         var contentResult = Assert.IsType<ContentResult>(result);
         Assert.Equal(200, contentResult.StatusCode);
         Assert.Contains("conv-123", contentResult.Content);
+    }
+
+    [Fact]
+    public async Task Run_CreatesNewConversation_WhenConversationIdNotProvided()
+    {
+        var workIqClient = new FakeWorkIqClient();
+        var function = new AskSharePointFunction(
+            new FakeTokenExchanger(t => "workiq-token"),
+            workIqClient,
+            NullLogger<AskSharePointFunction>.Instance);
+
+        await function.Run(BuildRequest("user-token", """{"siteUrl":"https://contoso.sharepoint.com/sites/ProjectX","question":"What changed?"}"""));
+
+        Assert.Equal(1, workIqClient.CreateConversationCallCount);
+        Assert.Equal("conv-123", workIqClient.LastChatConversationId);
+    }
+
+    [Fact]
+    public async Task Run_ReusesExistingConversation_WhenConversationIdProvided()
+    {
+        var workIqClient = new FakeWorkIqClient();
+        var function = new AskSharePointFunction(
+            new FakeTokenExchanger(t => "workiq-token"),
+            workIqClient,
+            NullLogger<AskSharePointFunction>.Instance);
+
+        var result = await function.Run(BuildRequest(
+            "user-token",
+            """{"siteUrl":"https://contoso.sharepoint.com/sites/ProjectX","question":"What about the second one?","conversationId":"conv-existing"}"""));
+
+        Assert.Equal(0, workIqClient.CreateConversationCallCount);
+        Assert.Equal("conv-existing", workIqClient.LastChatConversationId);
+        var contentResult = Assert.IsType<ContentResult>(result);
+        Assert.Equal(200, contentResult.StatusCode);
     }
 }

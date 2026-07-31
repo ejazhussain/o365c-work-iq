@@ -4,7 +4,8 @@ namespace WorkIQ.Rest.FunctionSample;
 
 public sealed record AskRequest(
     [property: JsonPropertyName("siteUrl")] string? SiteUrl,
-    [property: JsonPropertyName("question")] string? Question)
+    [property: JsonPropertyName("question")] string? Question,
+    [property: JsonPropertyName("conversationId")] string? ConversationId = null)
 {
     public const string DefaultQuestion = "What are the recent updates on this site?";
 
